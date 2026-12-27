@@ -806,3 +806,216 @@ else:
     st.success("No security findings detected.")
 
 st.divider()
+
+# ==========================================================
+# COST_ESTIMATION_DASHBOARD_SECTION
+# ==========================================================
+
+st.divider()
+st.header("💰 Infrastructure Cost Estimation")
+
+st.write(
+    "Estimate monthly infrastructure costs and inspect resource-level "
+    "cost components and FinOps policy findings using Infracost."
+)
+
+st.caption(
+    "Enter a Terraform project directory containing .tf files. "
+    "Supported locations: your Ubuntu home directory and this application."
+)
+
+default_cost_directory = str(
+    BASE_DIR / "terraform_samples" / "insecure"
+)
+
+cost_directory = st.text_input(
+    "Terraform project directory",
+    value=default_cost_directory,
+    key="infracost_project_directory"
+)
+
+if st.button(
+    "💰 Estimate Infrastructure Cost",
+    key="run_infracost_estimation",
+    use_container_width=True
+):
+
+    try:
+        with st.spinner(
+            "Infracost is analyzing your Terraform infrastructure..."
+        ):
+
+            cost_response = requests.post(
+                f"{API_URL}/api/v1/cost",
+                params={"directory": cost_directory},
+                timeout=200
+            )
+
+        if cost_response.status_code == 200:
+            st.session_state["infracost_result"] = (
+                cost_response.json().get("cost_analysis", {})
+            )
+            st.session_state["infracost_error"] = None
+
+        else:
+            try:
+                detail = cost_response.json().get(
+                    "detail",
+                    cost_response.text
+                )
+            except ValueError:
+                detail = cost_response.text
+
+            st.session_state["infracost_error"] = str(detail)
+            st.session_state.pop("infracost_result", None)
+
+    except requests.exceptions.Timeout:
+        st.session_state["infracost_error"] = (
+            "The cost analysis timed out. Try a smaller Terraform project."
+        )
+        st.session_state.pop("infracost_result", None)
+
+    except requests.exceptions.ConnectionError:
+        st.session_state["infracost_error"] = (
+            "Cannot connect to FastAPI. Start the backend and try again."
+        )
+        st.session_state.pop("infracost_result", None)
+
+    except requests.exceptions.RequestException as error:
+        st.session_state["infracost_error"] = str(error)
+        st.session_state.pop("infracost_result", None)
+
+
+cost_error = st.session_state.get("infracost_error")
+
+if cost_error:
+    st.error(f"Cost analysis failed: {cost_error}")
+
+cost_result = st.session_state.get("infracost_result")
+
+if cost_result:
+
+    cost_summary = cost_result.get("summary", {})
+    currency = cost_result.get("currency", "USD")
+    monthly_cost = float(
+        cost_summary.get("total_monthly_cost", 0) or 0
+    )
+
+    st.success("Infrastructure cost analysis completed.")
+
+    st.subheader("📊 Cost Overview")
+
+    cost_col1, cost_col2, cost_col3 = st.columns(3)
+
+    cost_col1.metric(
+        "Estimated Monthly Cost",
+        f"{currency} {monthly_cost:,.2f}"
+    )
+
+    cost_col2.metric(
+        "Estimated Annual Cost",
+        f"{currency} {monthly_cost * 12:,.2f}"
+    )
+
+    cost_col3.metric(
+        "Total Resources",
+        cost_summary.get("resource_count", 0)
+    )
+
+    resource_col1, resource_col2, resource_col3 = st.columns(3)
+
+    resource_col1.metric(
+        "Costed Resources",
+        cost_summary.get("costed_resources", 0)
+    )
+
+    resource_col2.metric(
+        "Free Resources",
+        cost_summary.get("free_resources", 0)
+    )
+
+    resource_col3.metric(
+        "Projects",
+        cost_summary.get("project_count", 0)
+    )
+
+    st.caption(
+        "Annual cost is a simple 12-month projection of the current monthly "
+        "estimate, not a guarantee of future charges."
+    )
+
+    st.divider()
+    st.subheader("🧱 Resource Cost Breakdown")
+
+    resource_rows = []
+
+    for resource in cost_result.get("resources", []):
+        resource_rows.append({
+            "Project": resource.get("project"),
+            "Resource": resource.get("name"),
+            "Type": resource.get("type"),
+            "Monthly Cost": resource.get("monthly_cost", 0),
+            "Free": resource.get("is_free"),
+            "Supported": resource.get("is_supported")
+        })
+
+    if resource_rows:
+        st.dataframe(
+            pd.DataFrame(resource_rows),
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.info("No resource-level cost records were returned.")
+
+    st.subheader("🔍 Cost Component Details")
+
+    for resource in cost_result.get("resources", []):
+
+        components = resource.get("cost_components", [])
+
+        if components:
+            with st.expander(
+                f"{resource.get('name')} — "
+                f"{currency} {resource.get('monthly_cost', 0):,.4f}"
+            ):
+                st.dataframe(
+                    pd.DataFrame(components),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+    st.divider()
+    st.subheader("⚙️ FinOps Policy Findings")
+
+    finops_findings = cost_result.get("finops_findings", [])
+
+    if finops_findings:
+        for finding in finops_findings:
+            with st.expander(
+                f"⚠️ {finding.get('policy_name', 'FinOps policy')}"
+            ):
+                st.write(finding.get("message", "No policy description."))
+                st.write("Affected resources:")
+                st.write(finding.get("resources", []))
+    else:
+        st.success("No failing FinOps policy findings were returned.")
+
+    st.subheader("🏷️ Tagging Policy Findings")
+
+    tagging_findings = cost_result.get("tagging_findings", [])
+
+    if tagging_findings:
+        for finding in tagging_findings:
+            with st.expander(
+                f"⚠️ {finding.get('policy_name', 'Tagging policy')}"
+            ):
+                st.write(finding.get("message", "No policy description."))
+                st.write("Affected resources:")
+                st.json(finding.get("resources", []))
+    else:
+        st.success("No failing tagging policy findings were returned.")
+
+    st.divider()
+
+    st.info(cost_result.get("estimate_note", "Review cost assumptions."))
