@@ -6,6 +6,9 @@ on:
     paths:
       - '**/*.tf'
       - '**/*.tfvars'
+      - 'backend/**'
+      - 'requirements.txt'
+      - '.github/workflows/terraform-pr-review.yml'
 
 permissions:
   contents: read
@@ -49,9 +52,12 @@ jobs:
         if: always()
         run: |
           if [ -f pr-review-report.json ]; then
-            python backend/reports/pr_markdown.py \
+            python -m backend.reports.pr_markdown \
               pr-review-report.json \
-              pr-review-summary.md
+              pr-review-summary.md || {
+                echo "Markdown generation failed. Check the workflow logs." > pr-review-summary.md
+                exit 1
+              }
           else
             echo "Review failed before a report was generated." > pr-review-summary.md
           fi
@@ -63,7 +69,9 @@ jobs:
           script: |
             const fs = require('fs');
             const marker = '<!-- terraform-pr-review -->';
-            const report = fs.readFileSync('pr-review-summary.md', 'utf8');
+            const report = fs.existsSync('pr-review-summary.md')
+              ? fs.readFileSync('pr-review-summary.md', 'utf8')
+              : 'Terraform review report could not be generated. Please inspect the workflow logs.';
             const body = marker + '\n' + report;
 
             const { owner, repo } = context.repo;
