@@ -33,6 +33,13 @@ def identify_finding_category(finding):
         or "port 22" in text
         or "public network access" in text
         or "0.0.0.0/0" in text
+        or (
+            "security group" in text
+            and (
+                "publicly accessible" in text
+                or "public access" in text
+            )
+        )
     ):
         return "PUBLIC_NETWORK_ACCESS"
 
@@ -75,7 +82,6 @@ def identify_finding_category(finding):
     return f"OTHER:{title}"
 
 
-
 def get_finding_identity(finding):
     category = identify_finding_category(finding)
 
@@ -110,9 +116,7 @@ def deduplicate_findings(findings):
     grouped_findings = defaultdict(list)
 
     for finding in findings:
-
         identity = get_finding_identity(finding)
-
         grouped_findings[identity].append(finding)
 
     consolidated = []
@@ -134,22 +138,17 @@ def deduplicate_findings(findings):
         sources = []
 
         for evidence in evidence_list:
-
             source = evidence.get("source", "Unknown")
 
             if source not in sources:
                 sources.append(source)
 
         result["category"] = identity[0]
-
         result["sources"] = sources
-
         result["occurrence_count"] = len(evidence_list)
-
         result["evidence"] = [
             item.copy() for item in evidence_list
         ]
-
         result["highest_severity"] = str(
             primary.get("severity", "INFO")
         ).upper()

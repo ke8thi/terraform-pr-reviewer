@@ -1,56 +1,87 @@
-
 import json
 import subprocess
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+HOME_ROOT = Path.home().resolve()
+
+
+def _number(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def run_infracost_scan(terraform_directory):
     """
-    Run Infracost against a Terraform project
-    and return its structured JSON output.
+    Analyze a Terraform directory using the installed Infracost CLI.
+
+    For safety, only directories inside the user's home directory
+    or this application directory are accepted.
     """
 
-    directory = Path(terraform_directory).resolve()
+    if not terraform_directory:
+        raise ValueError("Please provide a Terraform project directory.")
 
-    allowed_root = (PROJECT_ROOT / "terraform_samples").resolve()
-
-    if not directory.is_relative_to(allowed_root):
-        raise ValueError("Terraform directory is outside the allowed samples folder")
+    directory = Path(terraform_directory).expanduser().resolve()
 
     if not directory.is_dir():
-        raise ValueError("Terraform directory does not exist")
+        raise ValueError(f"Terraform directory does not exist: {directory}")
 
-    result = subprocess.run(
-        [
-            "infracost",
-            "scan",
-            str(directory),
-            "--json"
-        ],
-        capture_output=True,
-        text=True,
-        timeout=180
-    )
+    allowed_roots = [HOME_ROOT, PROJECT_ROOT]
 
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"Infracost scan failed: {result.stderr.strip()}"
+    if not any(
+        directory.is_relative_to(root) and directory != root
+        for root in allowed_roots
+    ):
+        raise ValueError(
+            "For safety, choose a Terraform directory inside your home "
+            "directory or this application directory."
         )
+
+    terraform_files = list(directory.glob("*.tf"))
+
+    if not terraform_files:
+        raise ValueError(
+            "No Terraform .tf files were found directly inside this directory."
+        )
+
+    try:
+        result = subprocess.run(
+            [
+                "infracost",
+                "scan",
+                str(directory),
+                "--json"
+            ],
+            capture_output=True,
+            text=True,
+            timeout=180
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("Infracost scan exceeded 180 seconds.") from exc
 
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
-        raise RuntimeError("Infracost returned invalid JSON") from exc
+        message = result.stderr.strip() or result.stdout.strip()
+        raise RuntimeError(
+            f"Infracost did not return valid JSON. {message}"
+        ) from exc
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            result.stderr.strip() or "Infracost scan failed."
+        )
 
     return analyze_infracost_data(data)
 
 
 def analyze_infracost_data(data):
     """
-    Convert Infracost JSON into a dashboard-friendly report.
+    Convert the actual Infracost scan JSON into a dashboard-friendly report.
     """
 
     summary = data.get("summary", {})
@@ -62,33 +93,43 @@ def analyze_infracost_data(data):
 
     for project in projects:
 
+        project_name = project.get("project_name", "Unknown project")
+
         for resource in project.get("resources", []):
 
-            resource_cost = 0.0
             components = []
 
+            # Some costs are attached directly to a resource.
+            all_components = list(resource.get("cost_components", []))
+
+            # Other costs are attached to resource subresources.
             for subresource in resource.get("subresources", []):
+                all_components.extend(
+                    subresource.get("cost_components", [])
+                )
 
-                for component in subresource.get("cost_components", []):
+            resource_cost = 0.0
 
-                    cost = float(
-                        component.get("total_monthly_cost", 0) or 0
-                    )
+            for component in all_components:
+                cost = _number(
+                    component.get("total_monthly_cost", 0)
+                )
 
-                    resource_cost += cost
+                resource_cost += cost
 
-                    components.append({
-                        "name": component.get("name"),
-                        "unit": component.get("unit"),
-                        "price": component.get("price"),
-                        "quantity": component.get("quantity"),
-                        "monthly_cost": cost,
-                        "usage_based": component.get("usage_based", False)
-                    })
+                components.append({
+                    "name": component.get("name", "Unnamed component"),
+                    "unit": component.get("unit", ""),
+                    "price": component.get("price", ""),
+                    "quantity": component.get("quantity", ""),
+                    "monthly_cost": round(cost, 4),
+                    "usage_based": component.get("usage_based", False)
+                })
 
             resources.append({
-                "name": resource.get("name"),
-                "type": resource.get("type"),
+                "project": project_name,
+                "name": resource.get("name", "Unknown resource"),
+                "type": resource.get("type", "Unknown"),
                 "is_free": resource.get("is_free", False),
                 "is_supported": resource.get("is_supported", False),
                 "monthly_cost": round(resource_cost, 4),
@@ -101,11 +142,13 @@ def analyze_infracost_data(data):
 
             if failing_resources:
                 finops_findings.append({
+                    "project": project_name,
                     "policy_id": finding.get("policy_id"),
                     "policy_name": finding.get("policy_name"),
                     "message": finding.get("policy_message"),
                     "resources": [
-                        item.get("name") for item in failing_resources
+                        item.get("name", item.get("address", "Unknown"))
+                        for item in failing_resources
                     ]
                 })
 
@@ -115,6 +158,7 @@ def analyze_infracost_data(data):
 
             if failing_resources:
                 tagging_findings.append({
+                    "project": project_name,
                     "policy_id": finding.get("policy_id"),
                     "policy_name": finding.get("policy_name"),
                     "message": finding.get("message"),
@@ -122,9 +166,13 @@ def analyze_infracost_data(data):
                         {
                             "address": item.get("address"),
                             "resource_type": item.get("resource_type"),
-                            "missing_tags": item.get("missing_mandatory_tags", []),
+                            "missing_tags": item.get(
+                                "missing_mandatory_tags", []
+                            ),
                             "invalid_tags": item.get("invalid_tags", []),
-                            "propagation_problems": item.get("propagation_problems", []),
+                            "propagation_problems": item.get(
+                                "propagation_problems", []
+                            ),
                             "file": item.get("path"),
                             "line": item.get("line")
                         }
@@ -136,10 +184,11 @@ def analyze_infracost_data(data):
         "status": "success",
         "currency": data.get("currency", "USD"),
         "summary": {
-            "total_monthly_cost": float(
-                summary.get("total_monthly_cost", 0) or 0
+            "project_count": summary.get("projects", len(projects)),
+            "total_monthly_cost": _number(
+                summary.get("total_monthly_cost", 0)
             ),
-            "resource_count": summary.get("resources", 0),
+            "resource_count": summary.get("resources", len(resources)),
             "costed_resources": summary.get("costed_resources", 0),
             "free_resources": summary.get("free_resources", 0),
             "finops_policy_count": summary.get("finops_policies", 0),
@@ -154,8 +203,10 @@ def analyze_infracost_data(data):
         "resources": resources,
         "finops_findings": finops_findings,
         "tagging_findings": tagging_findings,
+        "project_details": data.get("projects", []),
         "estimate_note": (
-            "Cost estimates depend on configured usage assumptions. "
-            "A zero estimate does not guarantee zero real-world cost."
+            "Estimates depend on resource configuration and usage assumptions. "
+            "A zero estimate does not guarantee zero real-world cost. "
+            "Review unsupported resources and usage-based components."
         )
     }
