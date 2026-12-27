@@ -1,0 +1,111 @@
+name: Terraform PR Security Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '**/*.tf'
+      - '**/*.tfvars'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  terraform-security-review:
+    name: Terraform Security Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install checkov
+
+      - name: Run PR-specific Terraform security review
+        id: review
+        env:
+          PYTHONPATH: .
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python -m backend.scanner.pr_review \
+            --base-ref "$PR_BASE_SHA" \
+            --output pr-review-report.json \
+            --fail-on high
+
+      - name: Generate Markdown review
+        if: always()
+        run: |
+          if [ -f pr-review-report.json ]; then
+            python backend/reports/pr_markdown.py \
+              pr-review-report.json \
+              pr-review-summary.md
+          else
+            echo "Review failed before a report was generated." > pr-review-summary.md
+          fi
+
+      - name: Publish review comment on Pull Request
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- terraform-pr-review -->';
+            const report = fs.readFileSync('pr-review-summary.md', 'utf8');
+            const body = marker + '\n' + report;
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number, per_page: 100 }
+            );
+
+            const existing = comments.find(
+              comment =>
+                comment.body &&
+                comment.body.includes(marker) &&
+                comment.user &&
+                comment.user.type === 'Bot'
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body
+              });
+              core.info('Updated existing Terraform review comment.');
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body
+              });
+              core.info('Created Terraform review comment.');
+            }
+
+      - name: Upload review reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-pr-review-report
+          path: |
+            pr-review-report.json
+            pr-review-summary.md
+          if-no-files-found: ignore
