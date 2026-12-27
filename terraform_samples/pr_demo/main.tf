@@ -1,13 +1,13 @@
 resource "aws_security_group" "demo_sg" {
   name        = "demo-public-security-group"
-  description = "Intentionally insecure PR test"
+  description = "Restricted SSH access"
 
   ingress {
-    description = "Public SSH access"
+    description = "SSH from trusted network"
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = ["10.0.0.0/24"]
   }
 
   egress {
