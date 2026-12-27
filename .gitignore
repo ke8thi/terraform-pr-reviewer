@@ -1,0 +1,33 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+
+# Generated reports and databases
+reports/*.db
+reports/*.json
+reports/*.html
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+**/tfplan
