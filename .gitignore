@@ -31,3 +31,8 @@ reports/*.html
 .idea/
 .DS_Store
 **/tfplan
+reports/
+*.save
+*.backup
+*.bak
+.agents/
